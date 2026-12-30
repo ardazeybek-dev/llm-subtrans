@@ -679,5 +679,40 @@ Cue with REGION as its identifier
         self.assertLoggedEqual('Round-trip metadata', expected_first, {k: v for k, v in first_metadata.items() if k in ['voice_classes', 'speaker']})
         self.assertEqual(first_metadata.get("speaker"), "Mary")
 
+    def test_character_references(self):
+        """Test that character references are decoded, and written back where they are needed"""
+
+        # Cue text, expected line text, expected cue text after a round trip
+        test_cases = [
+            ("Tom &amp; Jerry", "Tom & Jerry", "Tom &amp; Jerry"),
+            ("R&D", "R&D", "R&amp;D"),
+            ("I &lt;3 you", "I <3 you", "I &lt;3 you"),
+            ("5 &gt; 4 --&gt; yes", "5 > 4 --> yes", "5 > 4 --&gt; yes"),
+            ("a&nbsp;b caf&eacute; &#39;x&#x27;", "a\u00a0b caf\u00e9 'x'", "a\u00a0b caf\u00e9 'x'"),
+            ("<i>Tom</i> &amp; <c.red>Al</c>", "<i>Tom</i> & <c.red>Al</c>", "<i>Tom</i> &amp; <c.red>Al</c>"),
+            ("The &lt;b&gt; tag, a&lt;b", "The &lt;b> tag, a&lt;b", "The &lt;b> tag, a&lt;b"),
+            ("Type &amp;amp; or &unknown;", "Type &amp;amp; or &unknown;", "Type &amp;amp; or &unknown;"),
+        ]
+
+        for cue_text, expected_text, expected_output in test_cases:
+            with self.subTest(cue_text=cue_text):
+                data = self.handler.parse_string(f"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n{cue_text}\n")
+                self.assertLoggedEqual('Line text', expected_text, data.lines[0].text)
+
+                composed = self.handler.compose(data)
+                self.assertLoggedEqual('Round-trip cue', expected_output, composed.strip().split("\n")[-1])
+
+                composed_again = self.handler.compose(self.handler.parse_string(composed))
+                self.assertLoggedEqual('Second round trip', composed, composed_again)
+
+    def test_character_references_in_speaker(self):
+        """Test that character references in the annotation of a voice tag are decoded and restored"""
+        cue_text = "<v Tom &amp; Al>Hi &amp; bye</v>"
+        data = self.handler.parse_string(f"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n{cue_text}\n")
+
+        self.assertLoggedEqual('Speaker', "Tom & Al", data.lines[0].metadata["speaker"])
+        self.assertLoggedEqual('Line text', "Hi & bye", data.lines[0].text)
+        self.assertLoggedIn('Voice tag restored', cue_text, self.handler.compose(data))
+
 if __name__ == '__main__':
     unittest.main()

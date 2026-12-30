@@ -1,3 +1,4 @@
+import html
 import regex
 from datetime import timedelta
 from typing import TextIO
@@ -31,6 +32,14 @@ class VttFileHandler(SubtitleFileHandler):
     _STYLE_BLOCK_START = regex.compile(r'^\s*STYLE\s*$')
     _REGION_BLOCK_START = regex.compile(r'^\s*REGION\s*$')
     _NOTE_BLOCK_START = regex.compile(r'^\s*NOTE(?:\s.*)?$')
+
+    # Character references are decoded in the text, except where the character would be read as markup.
+    # The same conditions tell which characters to escape.
+    _CHARACTER_REFERENCE = r'&(?:#\d+|#[xX][\da-fA-F]+|\w+);'
+    _TAG_START = r'<(?:/?[A-Za-z]|\d+:\d)'
+    _CHARACTER_REFERENCE_PATTERN = regex.compile(_CHARACTER_REFERENCE)
+    _MARKUP_PATTERN = regex.compile(f'{_CHARACTER_REFERENCE}|{_TAG_START}')
+    _ESCAPE_PATTERN = regex.compile(f'(?!{_CHARACTER_REFERENCE}|{_TAG_START})[&<]|(?<=--)>')
 
     def load_file(self, path: str) -> SubtitleData:
         try:
@@ -328,21 +337,37 @@ class VttFileHandler(SubtitleFileHandler):
                 metadata['voice_classes'] = classes
             
             if speaker_name:
-                metadata['speaker'] = speaker_name.strip()
+                metadata['speaker'] = self._decode_character_references(speaker_name.strip())
             
             # Replace with just the content
             processed_text = voice_content
         
-        return processed_text.strip(), metadata
+        return self._decode_character_references(processed_text.strip()), metadata
+
+    def _decode_character_references(self, text : str) -> str:
+        """Replace character references such as &amp; with the characters they stand for."""
+        def decode(match : regex.Match) -> str:
+            character = html.unescape(match.group(0))
+            if self._MARKUP_PATTERN.match(character + text[match.end():]):
+                return match.group(0)
+            return character
+
+        return self._CHARACTER_REFERENCE_PATTERN.sub(decode, text)
+
+    def _escape_text(self, text : str) -> str:
+        """Escape the characters that would be read as markup, but keep tags and character references."""
+        return self._ESCAPE_PATTERN.sub(lambda match: html.escape(match.group(0)), text)
     
     def _restore_vtt_text(self, text: str, metadata: dict) -> str:
         """Restore VTT text for output, adding back voice tags."""
         if not text:
             return ""
         
+        text = self._escape_text(text)
+
         # Reconstruct voice tag with CSS classes and speaker
         voice_classes = metadata.get('voice_classes', [])
-        speaker = metadata.get('speaker', '')
+        speaker = self._escape_text(metadata.get('speaker', '')).replace('>', '&gt;')
         
         if voice_classes or speaker:
             tag_parts = '.'.join(['v'] + voice_classes)
